@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no"/>
+  <title>RoXoL • Private Hub with Browser & Favorites</title>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    * { margin:0; padding:0; box-sizing:border-box; }
+    body { background:#07070f; overflow:hidden; font-family: 'Outfit', sans-serif; }
+    #root { height:100vh; width:100vw; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+  const { useState, useEffect, useRef, useCallback } = React;
+
+  // Fonts & global style injection
+  (() => {
+    const l = document.createElement("link");
+    l.rel = "stylesheet";
+    l.href = "https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Outfit:wght@300;400;500;600;700&display=swap";
+    document.head.appendChild(l);
+  })();
+
+  // ---------- Storage (IndexedDB fallback + localStorage polyfill for simplicity, but robust) ----------
+  // Using localStorage with JSON to keep it simple but persistent. Works across reloads.
+  const storage = {
+    async get(key) {
+      try {
+        const raw = localStorage.getItem(`roxol_${key}`);
+        return raw ? JSON.parse(raw) : null;
+      } catch { return null; }
+    },
+    async set(key, value) {
+      try {
+        localStorage.setItem(`roxol_${key}`, JSON.stringify(value));
+      } catch(e) { console.warn(e); }
+    },
+    async del(key) {
+      localStorage.removeItem(`roxol_${key}`);
+    }
+  };
+
+  // ---------- Constants ----------
+  const ROSE = "#8257e5";
+  const GREEN = "#1bcc18";
+  const BG = "#07070f";
+  const BG2 = "#0d0d1a";
+  const BG3 = "#121220";
+  const GLASS = "rgba(255,255,255,0.04)";
+  const BORDER = "rgba(255,255,255,0.08)";
+
+  const STYLES = `
+    *, *::before, *::after { box-sizing: border-box; }
+    :root { --rose: ${ROSE}; --green: ${GREEN}; --bg: ${BG}; --bg2: ${BG2}; --bg3: ${BG3}; }
+    body { background: ${BG}; color: #f0f0f8; font-family: 'Outfit', sans-serif; overflow: hidden; }
+    ::-webkit-scrollbar { width: 4px; } ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(130,87,229,0.4); border-radius: 4px; }
+    input, textarea, select { font-family: 'Outfit', sans-serif; }
+    button { font-family: 'Outfit', sans-serif; cursor: pointer; }
+    @keyframes fadeIn { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
+    @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:0.5; } }
+    @keyframes glow { 0%,100% { box-shadow: 0 0 8px rgba(130,87,229,0.3); } 50% { box-shadow: 0 0 20px rgba(130,87,229,0.6); } }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .roxol-root { display:flex; height:100vh; width:100vw; overflow:hidden; background:${BG}; position:relative; }
+    .mesh-bg {
+      position:fixed; inset:0; pointer-events:none; z-index:0;
+      background: radial-gradient(ellipse at 10% 20%, rgba(130,87,229,0.07) 0%, transparent 60%),
+                  radial-gradient(ellipse at 90% 80%, rgba(27,204,24,0.04) 0%, transparent 60%);
+    }
+    .grid-bg {
+      position:fixed; inset:0; pointer-events:none; z-index:0; opacity:0.03;
+      background-image: linear-gradient(rgba(255,255,255,0.4) 1px, transparent 1px),
+                        linear-gradient(90deg, rgba(255,255,255,0.4) 1px, transparent 1px);
+      background-size: 40px 40px;
+    }
+  `;
+
+  // ----- Icons (simplified set) -----
+  const I = {
+    star: "M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z",
+    home: "M3 9l9-7 9 7v11a2 2 0 01-2 2H5a2 2 0 01-2-2z M9 22V12h6v10",
+    file: "M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z M14 2v6h6",
+    bot: "M12 2a2 2 0 012 2v2H10V4a2 2 0 012-2zM8 8h8v12H8z M6 8h2 M16 8h2 M10 12h4 M10 16h4",
+    tv: "M2 7h20v13a2 2 0 01-2 2H4a2 2 0 01-2-2V7z M17 2l-5 5-5-5",
+    dumbbell: "M6 4v16 M10 4v16 M6 12h4 M18 4v16 M14 4v16 M14 12h4",
+    heart: "M20.84 4.61a5.5 5.5 0 00-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 00-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 000-7.78z",
+    chat: "M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z",
+    mail: "M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z M22 6l-10 7L2 6",
+    play: "M5 3l14 9-14 9V3z",
+    plus: "M12 5v14 M5 12h14",
+    trash: "M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6",
+    send: "M22 2L11 13 M22 2l-7 20-4-9-9-4 20-7z",
+    x: "M18 6L6 18 M6 6l12 12",
+    up: "M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4 M17 8l-5-5-5 5 M12 3v12",
+    down: "M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4 M7 10l5 5 5-5 M12 15V3",
+    ext: "M18 13v6a2 2 0 01-2 2H5a2 2 0 01-2-2V8a2 2 0 012-2h6 M15 3h6v6 M10 14L21 3",
+    logout: "M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4 M16 17l5-5-5-5 M21 12H9",
+    edit: "M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7 M18.5 2.5a2.12 2.12 0 013 3L12 15l-4 1 1-4 9.5-9.5z",
+  };
+
+  const Ico = ({ d, size = 18, color = "currentColor", strokeWidth = 1.8 }) => (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round">
+      {d.split(" M").map((p, i) => <path key={i} d={i === 0 ? p : "M" + p} />)}
+    </svg>
+  );
+
+  // ----- Reusable UI components -----
+  const Btn = ({ children, onClick, color = ROSE, outline = false, small = false, style = {}, disabled = false }) => (
+    <button onClick={onClick} disabled={disabled} style={{
+      padding: small ? "6px 14px" : "10px 22px",
+      background: outline ? "transparent" : color,
+      border: `1px solid ${color}`,
+      color: outline ? color : "#fff",
+      borderRadius: 8, fontWeight: 600, fontSize: small ? 12 : 14,
+      transition: "all 0.2s", opacity: disabled ? 0.5 : 1, ...style
+    }}
+    onMouseEnter={e => { if (!disabled) { e.target.style.opacity = "0.85"; e.target.style.transform = "translateY(-1px)"; } }}
+    onMouseLeave={e => { e.target.style.opacity = "1"; e.target.style.transform = "translateY(0)"; } }}
+    >{children}</button>
+  );
+
+  const Input = ({ placeholder, value, onChange, type = "text", style = {} }) => (
+    <input type={type} placeholder={placeholder} value={value} onChange={onChange} style={{
+      width: "100%", padding: "10px 14px", background: BG3, border: `1px solid ${BORDER}`,
+      borderRadius: 8, color: "#f0f0f8", fontSize: 14, outline: "none", transition: "border 0.2s", ...style
+    }}
+    onFocus={e => e.target.style.borderColor = ROSE}
+    onBlur={e => e.target.style.borderColor = BORDER} />
+  );
+
+  const Card = ({ children, style = {}, glow = false }) => (
+    <div style={{ background: GLASS, border: `1px solid ${BORDER}`, borderRadius: 14, padding: 20, backdropFilter: "blur(10px)", animation: glow ? "glow 3s infinite" : "none", ...style }}>{children}</div>
+  );
+
+  const Modal = ({ children, onClose, title }) => (
+    <div style={{ position: "fixed", inset: 0, zIndex: 999, background: "rgba(0,0,0,0.7)", display: "flex", alignItems: "center", justifyContent: "center", backdropFilter: "blur(4px)" }} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      <div style={{ background: BG2, border: `1px solid ${BORDER}`, borderRadius: 16, padding: 28, width: 440, maxWidth: "95vw", maxHeight: "90vh", overflowY: "auto", animation: "fadeIn 0.2s ease" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
+          <h3 style={{ fontFamily: "'Orbitron',sans-serif", fontSize: 16, color: ROSE }}>{title}</h3>
+          <button onClick={onClose} style={{ background: "none", border: "none", color: "#888", cursor: "pointer" }}><Ico d={I.x} size={20} /></button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+
+  const SectionHeader = ({ title, action }) => (
+    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
+      <h2 style={{ fontFamily: "'Orbitron',sans-serif", fontSize: 18, color: "#f0f0f8" }}>{title}</h2>
+      {action}
+    </div>
+  );
+
+  // ----- SIMPLE AUTH (just to showcase, but you can skip; we add demo but usable) -----
+  function AuthScreen({ onAuth }) {
+    const [mode, setMode] = useState("login");
+    const [email, setEmail] = useState("");
+    const [password, setPassword] = useState("");
+    const [error, setError] = useState("");
+    const login = async () => {
+      if (!email || !password) return setError("Enter credentials");
+      // demo: any email/pass except 'fail' works
+      if (password === "fail") return setError("Invalid");
+      const user = { name: email.split("@")[0] || "User", email };
+      await storage.set("currentUser", user);
+      onAuth(user);
+    };
+    return (
+      <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: BG, position: "relative" }}>
+        <div className="mesh-bg" /><div className="grid-bg" />
+        <div style={{ width: 380, maxWidth: "95vw", animation: "fadeIn 0.5s ease" }}>
+          <div style={{ textAlign: "center", marginBottom: 32 }}>
+            <div style={{ fontFamily: "'Orbitron',sans-serif", fontSize: 42, fontWeight: 900, letterSpacing: "0.1em" }}><span style={{ color: ROSE }}>Ro</span><span style={{ color: "#f0f0f8" }}>X</span><span style={{ color: GREEN }}>oL</span></div>
+            <div style={{ color: "#666", fontSize: 12, marginTop: 6 }}>BROWSER • FAVORITES • HUB</div>
+          </div>
+          <Card>
+            <div style={{ display: "flex", gap: 10, marginBottom: 20 }}>
+              <button onClick={() => setMode("login")} style={{ flex:1, padding:8, borderRadius:8, border:"none", background: mode==="login"?ROSE:"transparent", color: mode==="login"?"#fff":"#888" }}>Sign In</button>
+              <button onClick={() => setMode("signup")} style={{ flex:1, padding:8, borderRadius:8, border:"none", background: mode==="signup"?ROSE:"transparent", color: mode==="signup"?"#fff":"#888" }}>Sign Up</button>
+            </div>
+            <Input placeholder="Email" value={email} onChange={e=>setEmail(e.target.value)} />
+            <Input placeholder="Password" type="password" value={password} onChange={e=>setPassword(e.target.value)} style={{ marginTop:12 }} />
+            {error && <div style={{ marginTop:12, color:"#ff4757", fontSize:13, textAlign:"center" }}>{error}</div>}
+            <Btn onClick={login} style={{ width:"100%", marginTop:20 }}>{mode==="login"?"Enter RoXoL →":"Create & Enter"}</Btn>
+          </Card>
+          <p style={{ textAlign:"center", color:"#555", fontSize:12, marginTop:20 }}>Private space with built‑in browser + smart favorites.</p>
+        </div>
+      </div>
+    );
+  }
+
+  // ----- Favorites Manager (core feature) -----
+  function FavoritesManager({ onSelectFavorite, setView, browserView }) {
+    const [favs, setFavs] = useState([]);
+    const [modalOpen, setModalOpen] = useState(false);
+    const [editId, setEditId] = useState(null);
+    const [form, setForm] = useState({ name: "", url: "", emoji: "🌐", category: "General", color: ROSE });
+    const [search, setSearch] = useState("");
+
+    useEffect(() => { storage.get("favorites").then(f => setFavs(f || [])); }, []);
+
+    const saveFavorite = async () => {
+      if (!form.name || !form.url) return;
+      let url = form.url;
+      if (!url.startsWith("http")) url = "https://" + url;
+      let updated;
+      if (editId) {
+        updated = favs.map(f => f.id === editId ? { ...f, name: form.name, url, emoji: form.emoji, category: form.category || "General", color: form.color } : f);
+      } else {
+        updated = [...favs, { id: Date.now().toString(), name: form.name, url, emoji: form.emoji, category: form.category || "General", color: form.color, createdAt: Date.now() }];
+      }
+      setFavs(updated);
+      await storage.set("favorites", updated);
+      setModalOpen(false);
+      setForm({ name: "", url: "", emoji: "🌐", category: "General", color: ROSE });
+      setEditId(null);
+    };
+
+    const deleteFav = async (id) => {
+      const updated = favs.filter(f => f.id !== id);
+      setFavs(updated);
+      await storage.set("favorites", updated);
+    };
+
+    const editFav = (f) => {
+      setForm({ name: f.name, url: f.url, emoji: f.emoji, category: f.category || "General", color: f.color || ROSE });
+      setEditId(f.id);
+      setModalOpen(true);
+    };
+
+    const filtered = favs.filter(f => f.name.toLowerCase().includes(search.toLowerCase()) || f.category.toLowerCase().includes(search.toLowerCase()));
+    const categories = [...new Set(filtered.map(f => f.category))];
+
+    return (
+      <div style={{ padding: 28, overflowY: "auto", height: "100%", animation: "fadeIn 0.4s ease" }}>
+        <SectionHeader title="⭐ Favorites & Quick Access" action={
+          <div style={{ display: "flex", gap: 10 }}>
+            <Input placeholder="Search..." value={search} onChange={e=>setSearch(e.target.value)} style={{ width: 160 }} />
+            <Btn onClick={() => { setEditId(null); setForm({ name: "", url: "", emoji: "🌐", category: "General", color: ROSE }); setModalOpen(true); }} small>+ Add Site</Btn>
+            {browserView && <Btn onClick={() => setView("home")} small outline>← Back to Hub</Btn>}
+          </div>
+        } />
+
+        {favs.length === 0 && (
+          <Card style={{ textAlign: "center", padding: 60 }}>
+            <div style={{ fontSize: 48, marginBottom: 12 }}>⭐</div>
+            <div style={{ color: "#aaa", marginBottom: 16 }}>No favorites yet. Add your first website!</div>
+            <Btn onClick={() => setModalOpen(true)} small>+ Add Favorite</Btn>
+          </Card>
+        )}
+
+        {categories.map(cat => (
+          <div key={cat} style={{ marginBottom: 28 }}>
+            <div style={{ fontSize: 11, color: "#666", textTransform: "uppercase", letterSpacing: "0.1em", marginBottom: 12, borderLeft: `2px solid ${ROSE}`, paddingLeft: 8 }}>{cat}</div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 12 }}>
+              {filtered.filter(f => f.category === cat).map(f => (
+                <div key={f.id} style={{ background: GLASS, border: `1px solid ${BORDER}`, borderRadius: 14, padding: 14, transition: "all 0.2s", cursor: "pointer" }}
+                  onMouseEnter={e => { e.currentTarget.style.borderColor = f.color || ROSE; e.currentTarget.style.transform = "translateY(-2px)"; }}
+                  onMouseLeave={e => { e.currentTarget.style.borderColor = BORDER; e.currentTarget.style.transform = "translateY(0)"; }}>
+                  <div onClick={() => onSelectFavorite(f.url, f.name)} style={{ display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center", gap: 8 }}>
+                    <span style={{ fontSize: 34 }}>{f.emoji}</span>
+                    <div style={{ fontWeight: 600, fontSize: 14 }}>{f.name}</div>
+                    <div style={{ fontSize: 10, color: "#666", wordBreak: "break-all" }}>{f.url.replace(/^https?:\/\//, "").slice(0, 35)}</div>
+                  </div>
+                  <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                    <button onClick={() => editFav(f)} style={{ flex:1, padding:"5px 0", background: BG3, border: `1px solid ${BORDER}`, borderRadius: 6, color: "#aaa", fontSize: 11, cursor:"pointer" }}>Edit</button>
+                    <button onClick={() => deleteFav(f.id)} style={{ flex:1, padding:"5px 0", background: "#ff475715", border: "1px solid #ff475744", borderRadius: 6, color: "#ff4757", fontSize: 11, cursor:"pointer" }}>Del</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+
+        {modalOpen && (
+          <Modal title={editId ? "Edit Favorite" : "Add to Favorites"} onClose={() => { setModalOpen(false); setEditId(null); }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <div style={{ display: "flex", gap: 10 }}>
+                <Input placeholder="Emoji" value={form.emoji} onChange={e=>setForm(f=>({...f, emoji:e.target.value}))} style={{ width: 70 }} />
+                <Input placeholder="Site name" value={form.name} onChange={e=>setForm(f=>({...f, name:e.target.value}))} />
+              </div>
+              <Input placeholder="URL (https://example.com)" value={form.url} onChange={e=>setForm(f=>({...f, url:e.target.value}))} />
+              <Input placeholder="Category (e.g. Streaming, Work, Social)" value={form.category} onChange={e=>setForm(f=>({...f, category:e.target.value}))} />
+              <div style={{ display:"flex", alignItems:"center", gap:10 }}><span style={{ fontSize:13, color:"#888" }}>Accent:</span><input type="color" value={form.color} onChange={e=>setForm(f=>({...f, color:e.target.value}))} style={{ width:40, height:32, background:"none", border:"none" }} /></div>
+              <div style={{ display:"flex", gap:10, marginTop:8 }}><Btn onClick={saveFavorite} style={{ flex:1 }}>Save</Btn><Btn onClick={()=>setModalOpen(false)} outline style={{ flex:1 }}>Cancel</Btn></div>
+            </div>
+          </Modal>
+        )}
+      </div>
+    );
+  }
+
+  // ----- Built-in Browser with iframe & blocked detection + loading -----
+  function BuiltInBrowser({ initialUrl, onBackToFav, siteName }) {
+    const [url, setUrl] = useState(initialUrl || "");
+    const [inputValue, setInputValue] = useState(initialUrl || "");
+    const [blocked, setBlocked] = useState(false);
+    const [loading, setLoading] = useState(true);
+    const iframeRef = useRef(null);
+    const BLOCK_LIST = ["youtube.com", "netflix.com", "spotify.com", "google.com", "facebook.com", "instagram.com", "twitter.com", "x.com", "twitch.tv"];
+
+    const isBlockedUrl = (u) => BLOCK_LIST.some(domain => u.includes(domain));
+
+    useEffect(() => {
+      if (initialUrl) {
+        setUrl(initialUrl);
+        setInputValue(initialUrl);
+        setBlocked(isBlockedUrl(initialUrl));
+        setLoading(!isBlockedUrl(initialUrl));
+      }
+    }, [initialUrl]);
+
+    const navigate = (newUrl) => {
+      let full = newUrl;
+      if (!full.startsWith("http")) full = "https://" + full;
+      if (isBlockedUrl(full)) {
+        setBlocked(true);
+        setUrl(full);
+        setInputValue(full);
+        setLoading(false);
+      } else {
+        setBlocked(false);
+        setLoading(true);
+        setUrl(full);
+        setInputValue(full);
+      }
+    };
+
+    const handleIframeLoad = () => setLoading(false);
+    const handleIframeError = () => { setBlocked(true); setLoading(false); };
+
+    return (
+      <div style={{ display: "flex", flexDirection: "column", height: "100%", background: BG }}>
+        {/* browser toolbar */}
+        <div style={{ padding: "10px 16px", background: BG2, borderBottom: `1px solid ${BORDER}`, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <button onClick={onBackToFav} style={{ background: GLASS, border: `1px solid ${BORDER}`, borderRadius: 8, padding: "6px 12px", color: "#ddd", fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}>
+            <Ico d={I.star} size={14} /> Favorites
+          </button>
+          <div style={{ flex: 1, display: "flex", alignItems: "center", background: BG3, border: `1px solid ${BORDER}`, borderRadius: 10, padding: "6px 12px" }}>
+            <span style={{ marginRight: 6, fontSize: 12 }}>🔒</span>
+            <input value={inputValue} onChange={e=>setInputValue(e.target.value)} onKeyDown={e=>e.key==="Enter"&&navigate(inputValue)} style={{ flex:1, background:"none", border:"none", color:"#f0f0f8", fontSize:13, outline:"none" }} placeholder="Enter URL or search ..." />
+          </div>
+          <button onClick={()=>navigate(inputValue)} style={{ padding:"6px 14px", background: `${GREEN}22`, border:`1px solid ${GREEN}44`, borderRadius:8, color:GREEN, fontWeight:500, fontSize:12 }}>Go</button>
+          <button onClick={()=>window.open(url, "_blank")} style={{ background:"none", border:`1px solid ${BORDER}`, borderRadius:8, padding:"6px 10px", color:"#aaa" }} title="Open in new tab"><Ico d={I.ext} size={14} /></button>
+        </div>
+
+        {/* content area */}
+        <div style={{ flex: 1, position: "relative", overflow: "auto" }}>
+          {loading && !blocked && url && (
+            <div style={{ position: "absolute", inset: 0, background: BG, display: "flex", alignItems: "center", justifyContent: "center", zIndex: 10 }}>
+              <div><div style={{ width: 40, height: 40, border: `3px solid ${BORDER}`, borderTop: `3px solid ${GREEN}`, borderRadius: "50%", animation: "spin 0.8s linear infinite", margin: "0 auto 12px" }} /><div style={{ color:"#888" }}>Loading secure page...</div></div>
+            </div>
+          )}
+          {blocked ? (
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", height: "100%", padding: 32, textAlign: "center" }}>
+              <div style={{ fontSize: 56, marginBottom: 16 }}>🚫</div>
+              <div style={{ fontSize: 20, fontFamily: "'Orbitron',sans-serif", color: "#f0f0f8", marginBottom: 8 }}>External site blocks embedding</div>
+              <div style={{ color: "#aaa", maxWidth: 420, marginBottom: 20 }}>Most streaming platforms (YouTube, Netflix, etc.) prevent being displayed inside iframes for security. <strong>Open in new tab</strong> to watch directly.</div>
+              <div style={{ display: "flex", gap: 12 }}>
+                <Btn onClick={() => window.open(url, "_blank")}>Open in New Tab ↗</Btn>
+                <Btn onClick={onBackToFav} outline>← Go to Favorites</Btn>
+              </div>
+              <div style={{ marginTop: 20, fontSize: 12, color: "#555" }}>URL: {url}</div>
+            </div>
+          ) : url ? (
+            <iframe
+              ref={iframeRef}
+              src={url}
+              title="RoXoL Browser"
+              style={{ width: "100%", height: "100%", border: "none" }}
+              onLoad={handleIframeLoad}
+              onError={handleIframeError}
+              sandbox="allow-same-origin allow-scripts allow-popups allow-forms allow-popups-to-escape-sandbox allow-presentation allow-modals"
+              allow="autoplay; fullscreen; picture-in-picture"
+            />
+          ) : (
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", flexDirection: "column", gap: 12 }}>
+              <span style={{ fontSize: 48 }}>🌐</span>
+              <div style={{ color: "#666" }}>Enter a URL or choose a favorite above</div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ----- Home Dashboard (simplified) -----
+  function HomeDashboard({ setView, user, openBrowser }) {
+    return (
+      <div style={{ padding: 32, overflowY: "auto", height: "100%", animation: "fadeIn 0.4s" }}>
+        <div style={{ marginBottom: 28 }}>
+          <div style={{ fontSize: 13, color: "#666" }}>{new Date().toLocaleDateString(undefined, { weekday:"long", month:"long", day:"numeric" })}</div>
+          <h1 style={{ fontFamily: "'Orbitron',sans-serif", fontSize: 26 }}>Welcome, <span style={{ color: ROSE }}>{user?.name || "Explorer"}</span> 🚀</h1>
+          <p style={{ color: "#777", marginTop: 6 }}>Your private browser & favorite vault — all in one.</p>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20, marginBottom: 24 }}>
+          <Card style={{ cursor: "pointer" }} onClick={() => setView("favorites")}>
+            <div style={{ display:"flex", alignItems:"center", gap:14 }}><span style={{ fontSize:32 }}>⭐</span><div><div style={{ fontWeight:600 }}>Favorites Manager</div><div style={{ fontSize:12, color:"#aaa" }}>Save, edit, organize links</div></div></div>
+          </Card>
+          <Card style={{ cursor: "pointer" }} onClick={() => openBrowser("https://animexin.dev", "AnimeXin")}>
+            <div style={{ display:"flex", alignItems:"center", gap:14 }}><span style={{ fontSize:32 }}>🌐</span><div><div style={{ fontWeight:600 }}>Open Browser</div><div style={{ fontSize:12, color:"#aaa" }}>Browse any website</div></div></div>
+          </Card>
+        </div>
+        <div><SectionHeader title="⭐ Quick launch favorites" /></div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(140px,1fr))", gap: 12 }}>
+          {[
+            { name:"AnimeXin", url:"https://animexin.dev", emoji:"🎌", color:GREEN },
+            { name:"YouTube", url:"https://youtube.com", emoji:"▶️", color:"#ff0000" },
+            { name:"Spotify", url:"https://spotify.com", emoji:"🎵", color:"#1db954" },
+            { name:"GitHub", url:"https://github.com", emoji:"🐙", color:"#f0f0f8" }
+          ].map(q => (
+            <button key={q.name} onClick={() => openBrowser(q.url, q.name)} style={{ padding:"14px 8px", background: BG3, border:`1px solid ${BORDER}`, borderRadius:12, display:"flex", flexDirection:"column", alignItems:"center", gap:6, cursor:"pointer", transition:"0.2s" }}>
+              <span style={{ fontSize:28 }}>{q.emoji}</span>
+              <span style={{ fontSize:12, color:"#ccc" }}>{q.name}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // ----- Main App -----
+  function RoXoL() {
+    const [screen, setScreen] = useState("loading");
+    const [user, setUser] = useState(null);
+    const [mainView, setMainView] = useState("home"); // home, favorites, browser
+    const [browserTarget, setBrowserTarget] = useState({ url: "", name: "" });
+
+    useEffect(() => {
+      const styleTag = document.createElement("style");
+      styleTag.textContent = STYLES;
+      document.head.appendChild(styleTag);
+      storage.get("currentUser").then(u => {
+        if (u) { setUser(u); setScreen("app"); }
+        else setScreen("auth");
+      });
+    }, []);
+
+    const openBrowser = (url, name) => {
+      setBrowserTarget({ url, name: name || "Webpage" });
+      setMainView("browser");
+    };
+
+    const onAuth = (u) => { setUser(u); setScreen("app"); };
+    const onLogout = async () => { await storage.del("currentUser"); setUser(null); setScreen("auth"); };
+
+    if (screen === "loading") return <div style={{ height:"100vh", background:BG, display:"flex", alignItems:"center", justifyContent:"center" }}><div style={{ fontFamily:"'Orbitron'", fontSize:28 }}>RoXoL</div></div>;
+    if (screen === "auth") return <AuthScreen onAuth={onAuth} />;
+
+    return (
+      <div className="roxol-root">
+        <div className="mesh-bg" /><div className="grid-bg" />
+        {/* Minimal sidebar */}
+        <div style={{ width: 200, flexShrink:0, background: BG2, borderRight: `1px solid ${BORDER}`, padding: "20px 12px", display:"flex", flexDirection:"column", gap: 12 }}>
+          <div style={{ fontFamily: "'Orbitron',sans-serif", fontSize: 20, fontWeight: 900, textAlign:"center", marginBottom: 16 }}><span style={{ color:ROSE }}>Ro</span><span>X</span><span style={{ color:GREEN }}>oL</span></div>
+          <button onClick={() => setMainView("home")} style={{ background: mainView==="home"?`${ROSE}20`:"transparent", border:"none", borderRadius:10, padding:"10px 12px", color: mainView==="home"?ROSE:"#aaa", display:"flex", alignItems:"center", gap:8, fontSize:13, fontWeight:500 }}><Ico d={I.home} size={16} /> Home</button>
+          <button onClick={() => { setMainView("favorites"); }} style={{ background: mainView==="favorites"?`${ROSE}20`:"transparent", border:"none", borderRadius:10, padding:"10px 12px", color: mainView==="favorites"?ROSE:"#aaa", display:"flex", alignItems:"center", gap:8, fontSize:13 }}><Ico d={I.star} size={16} /> Favorites</button>
+          <button onClick={() => openBrowser("https://animexin.dev","AnimeXin")} style={{ background:"transparent", border:"none", borderRadius:10, padding:"10px 12px", color:"#aaa", display:"flex", alignItems:"center", gap:8, fontSize:13 }}><Ico d={I.ext} size={16} /> Launch Browser</button>
+          <div style={{ marginTop: "auto", paddingTop: 16, borderTop: `1px solid ${BORDER}` }}>
+            <div style={{ fontSize: 12, color: "#888", display:"flex", alignItems:"center", gap:8, justifyContent:"space-between" }}>
+              <span>{user?.name || "User"}</span>
+              <button onClick={onLogout} style={{ background:"none", border:"none", color:"#666", cursor:"pointer" }}><Ico d={I.logout} size={14} /></button>
+            </div>
+          </div>
+        </div>
+
+        <main style={{ flex:1, overflow:"hidden", position:"relative", zIndex:1 }}>
+          {mainView === "home" && <HomeDashboard setView={setMainView} user={user} openBrowser={openBrowser} />}
+          {mainView === "favorites" && <FavoritesManager onSelectFavorite={(url, name) => { setBrowserTarget({ url, name }); setMainView("browser"); }} setView={setMainView} browserView={false} />}
+          {mainView === "browser" && <BuiltInBrowser initialUrl={browserTarget.url} siteName={browserTarget.name} onBackToFav={() => setMainView("favorites")} />}
+        </main>
+      </div>
+    );
+  }
+
+  const root = ReactDOM.createRoot(document.getElementById('root'));
+  root.render(<RoXoL />);
+</script>
+</body>
+</html>
